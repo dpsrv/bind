@@ -14,7 +14,7 @@ with `bind-zones-*` going under `zones/`.
 - Adding a zone: add the file and the `named.conf.zones` entry, wait for rc-refresh, then re-run `k8s/apply.sh`
   so the new secret is mounted.
 
-`bind` runs as a DaemonSet on the nodes selected in `k8s/02-ds.yaml` on the host network (not hostPort, which would
+`bind` runs as a DaemonSet on the `DPSRV_REGION`s listed in `k8s/02-ds.yaml` (cnt-use1, hc-ash) on the host network (not hostPort, which would
 hijack the node's own resolver on 127.0.0.53), so each node answers DNS on its own IPs. The `bind` service is for in-cluster clients.
 
 ### Docker

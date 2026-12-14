@@ -24,9 +24,15 @@ spec:
       # named binds the node's interface addresses itself, systemd-resolved keeps 127.0.0.53.
       hostNetwork: true
       dnsPolicy: ClusterFirstWithHostNet
-      nodeSelector:
-        DPSRV_REGION: cnt-use1
-        #kubernetes.io/hostname: cnt-use1-1
+      # By region, not a hand-set label: rejoining a node recreates it, only DPSRV_REGION is re-applied
+      affinity:
+        nodeAffinity:
+          requiredDuringSchedulingIgnoredDuringExecution:
+            nodeSelectorTerms:
+              - matchExpressions:
+                  - key: DPSRV_REGION
+                    operator: In
+                    values: [cnt-use1, hc-ash]
       containers:
         - name: bind
           image: maxfortun/private:bind-1
