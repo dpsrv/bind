@@ -12,14 +12,18 @@ spec:
   updateStrategy:
     type: RollingUpdate
     rollingUpdate:
-      maxUnavailable: 1 # hostPort 53 can only be bound by one pod per node
+      maxUnavailable: 1 # port 53 on the node can only be bound by one pod at a time
   template:
     metadata:
       labels:
         app: bind
       annotations:
-        sidecar.istio.io/inject: "false" # DNS gets nothing from Envoy, and it would intercept TCP 53
+        sidecar.istio.io/inject: "false" # DNS gets nothing from Envoy
     spec:
+      # Not hostPort: its rules also catch 127.0.0.53:53 and take over the node's own resolver.
+      # named binds the node's interface addresses itself, systemd-resolved keeps 127.0.0.53.
+      hostNetwork: true
+      dnsPolicy: ClusterFirstWithHostNet
       nodeSelector:
         DPSRV_REGION: cnt-use1
         #kubernetes.io/hostname: cnt-use1-1
@@ -36,11 +40,9 @@ spec:
               memory: "512Mi"
           ports:
             - containerPort: 53
-              hostPort: 53
               protocol: UDP
               name: dns-udp
             - containerPort: 53
-              hostPort: 53
               protocol: TCP
               name: dns-tcp
           env:

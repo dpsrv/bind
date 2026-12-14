@@ -1,5 +1,5 @@
-# In-cluster access. External clients reach each node's public IP directly through the
-# DaemonSet's hostPort, which is what ns1/ns2/ns3 point at.
+# In-cluster access. External clients query each node's public IP directly, the DaemonSet runs
+# on the host network.
 apiVersion: v1
 kind: Service
 metadata:
