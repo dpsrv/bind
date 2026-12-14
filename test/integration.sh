@@ -1,0 +1,226 @@
+#!/bin/bash -e
+#
+# Runs the bind image in docker against a config dir laid out like a k8s projected secret volume
+# (files are symlinks into ..data), and checks that named serves zones from it. Runs it again with a
+# plain bind mount, like docker-compose, and checks that it reloads on config changes. Also renders
+# k8s/apply.sh against a fake kubectl and checks the generated secret mounts.
+#
+# Usage: test/integration.sh [test ...]
+#
+# Environment:
+#   KEEP=1           leave the container running after the tests
+
+SWD=$( cd $(dirname $0); pwd )
+
+PREFIX=dpsrv-bind-test
+TIMEOUT=${TIMEOUT:-30}
+WORK=$(mktemp -d /tmp/$PREFIX.XXXXXX)
+CONF=$WORK/conf
+GEN=0
+INTERVAL=2
+
+ALL_TESTS="render_manifests serves_zone reloads_zone adds_zone ignores_invalid_config no_reload_in_k8s"
+TESTS=${*:-$ALL_TESTS}
+
+function log() {
+	echo "$(date +%H:%M:%S) $*" >&2
+}
+
+function cleanup() {
+	if [ "$KEEP" = "1" ]; then
+		log "Keeping container $PREFIX, work dir $WORK"
+		return
+	fi
+	docker rm -f $PREFIX >/dev/null 2>&1 || true
+	rm -rf $WORK
+}
+trap cleanup EXIT
+
+# zone <name> <serial> <www ip>
+function zone() {
+	cat <<-EOF
+	\$TTL 60
+	@	IN	SOA	ns1.$1. admin.$1. ( $2 ; serial
+				60 60 60 60 )
+	@	NS	ns1.$1.
+	ns1	A	127.0.0.1
+	www	A	$3
+	EOF
+}
+
+# Copies $WORK/src into a ..data generation and links to it, the way kubelet mounts secrets
+function publish() {
+	GEN=$(( GEN + 1 ))
+	local gen=..gen_$GEN
+	mkdir -p $CONF
+	cp -R $WORK/src $CONF/$gen
+	chmod -R go+rX $CONF/$gen
+	ln -sfn $gen $CONF/..data_tmp
+	mv -f $CONF/..data_tmp $CONF/..data
+	local f
+	for f in $(ls -A $WORK/src); do
+		[ -L $CONF/$f ] || ln -s ..data/$f $CONF/$f
+	done
+}
+
+function setup_fixtures() {
+	mkdir -p $WORK/src/zones
+	cat > $WORK/src/named.conf <<-EOF
+	include "/etc/bind/named.conf.options";
+	include "/etc/bind/named.conf.zones";
+	EOF
+	cat > $WORK/src/named.conf.options <<-EOF
+	options {
+		directory "/var/bind";
+		pid-file "/var/run/named/named.pid";
+		listen-on { any; };
+		recursion no;
+		allow-query { any; };
+	};
+	EOF
+	cat > $WORK/src/named.conf.zones <<-EOF
+	zone "one.test" { type master; file "/etc/bind/zones/one.test"; };
+	EOF
+	zone one.test 1 10.0.0.1 > $WORK/src/zones/one.test
+	publish
+}
+
+function build_image() {
+	log "Building image"
+	docker build -q -t $PREFIX $SWD/../docker >/dev/null
+}
+
+# start <conf dir> [docker run args ...]
+function start() {
+	local dir=$1
+	shift
+	docker rm -f $PREFIX >/dev/null 2>&1 || true
+	docker run -d --name $PREFIX -e BIND_RELOAD_INTERVAL=$INTERVAL "$@" \
+		-v $dir:/etc/bind:ro $PREFIX >/dev/null
+}
+
+# lookup <name>
+function lookup() {
+	docker exec $PREFIX dig +short @127.0.0.1 $1 A 2>/dev/null
+}
+
+# wait_for <description> <expected> <command ...>
+function wait_for() {
+	local desc=$1
+	local expected=$2
+	shift 2
+	local actual
+	local deadline=$(( $(date +%s) + TIMEOUT ))
+	while [ $(date +%s) -lt $deadline ]; do
+		actual=$("$@" || true)
+		[ "$actual" = "$expected" ] && return 0
+		sleep 1
+	done
+	log "FAIL: $desc: expected '$expected', got '$actual'"
+	return 1
+}
+
+function assert_eq() {
+	if [ "$3" != "$2" ]; then
+		log "FAIL: $1: expected '$2', got '$3'"
+		return 1
+	fi
+}
+
+### Tests
+
+function test_render_manifests() {
+	local bin=$WORK/bin
+	mkdir -p $bin
+	cat > $bin/kubectl <<-'EOF'
+	#!/bin/bash
+	if [ "$3" = get ]; then
+		cat <<-JSON
+		{ "items": [
+			{ "metadata": { "name": "bind-named-conf" }, "data": { "named.conf": "" } },
+			{ "metadata": { "name": "bind-zones-maxf-net" }, "data": { "maxf.net": "" } },
+			{ "metadata": { "name": "mongo-conf-dbs" }, "data": { "dbs": "" } }
+		] }
+		JSON
+	else
+		cat >> $RENDERED
+		echo "---" >> $RENDERED
+	fi
+	EOF
+	chmod +x $bin/kubectl
+	export RENDERED=$WORK/rendered.yaml
+	PATH=$bin:$PATH $SWD/../k8s/apply.sh
+
+	local items=$(yq -r 'select(.kind == "DaemonSet") | .spec.template.spec.volumes[] | select(.name == "bind-conf")
+		| .projected.sources[] | .secret.name + ":" + (.secret.items[] | .key + ">" + .path)' $RENDERED | xargs)
+	assert_eq "projected sources" "bind-named-conf:named.conf>named.conf bind-zones-maxf-net:maxf.net>zones/maxf.net" "$items"
+	assert_eq "service ports" "53/UDP 53/TCP" "$(yq -r 'select(.kind == "Service") | .spec.ports[] | (.port|tostring) + "/" + .protocol' $RENDERED | xargs)"
+	assert_eq "reloader annotation" true "$(yq -r 'select(.kind == "DaemonSet") | .metadata.annotations["reloader.stakater.com/auto"]' $RENDERED)"
+	assert_eq "watcher off in k8s" false "$(yq -r 'select(.kind == "DaemonSet") | .spec.template.spec.containers[0].env[] | select(.name == "BIND_RELOAD_ON_CHANGE") | .value' $RENDERED)"
+}
+
+function test_serves_zone() {
+	start $CONF
+	wait_for "www.one.test" 10.0.0.1 lookup www.one.test
+}
+
+# docker-compose: plain bind mount of rc/secrets/bind, edited in place
+function test_reloads_zone() {
+	start $WORK/src
+	wait_for "www.one.test" 10.0.0.1 lookup www.one.test
+	zone one.test 2 10.0.0.2 > $WORK/src/zones/one.test
+	wait_for "www.one.test after update" 10.0.0.2 lookup www.one.test
+}
+
+function test_adds_zone() {
+	echo 'zone "two.test" { type master; file "/etc/bind/zones/two.test"; };' >> $WORK/src/named.conf.zones
+	zone two.test 1 10.0.1.1 > $WORK/src/zones/two.test
+	wait_for "www.two.test" 10.0.1.1 lookup www.two.test
+	assert_eq "www.one.test still served" 10.0.0.2 "$(lookup www.one.test)"
+}
+
+function test_ignores_invalid_config() {
+	cp $WORK/src/named.conf.zones $WORK/named.conf.zones.good
+	echo 'zone "broken" {' >> $WORK/src/named.conf.zones
+	wait_for "invalid config reported" yes sh -c "docker logs $PREFIX 2>&1 | grep -q 'invalid, not reloading' && echo yes"
+	assert_eq "still serving" 10.0.0.2 "$(lookup www.one.test)"
+	assert_eq "named still running" true "$(docker inspect -f '{{.State.Running}}' $PREFIX)"
+	cp $WORK/named.conf.zones.good $WORK/src/named.conf.zones
+}
+
+# k8s: the DaemonSet turns the watcher off, Reloader rolls the pods instead
+function test_no_reload_in_k8s() {
+	start $WORK/src -e BIND_RELOAD_ON_CHANGE=false
+	wait_for "www.one.test" 10.0.0.2 lookup www.one.test
+	assert_eq "no watcher" "" "$(docker exec $PREFIX pgrep -f reload-on-change)"
+	zone one.test 3 10.0.0.3 > $WORK/src/zones/one.test
+	sleep $(( INTERVAL * 3 ))
+	assert_eq "not reloaded" 10.0.0.2 "$(lookup www.one.test)"
+}
+
+### Main
+
+setup_fixtures
+build_image
+
+passed=0
+failed=0
+for t in $TESTS; do
+	log "=== $t"
+	set +e
+	( set -e; test_$t )
+	rc=$?
+	set -e
+	if [ $rc = 0 ]; then
+		log "PASS: $t"
+		passed=$(( passed + 1 ))
+	else
+		failed=$(( failed + 1 ))
+		docker logs $PREFIX 2>&1 | tail -20 >&2 || true
+		log "FAIL: $t"
+		break
+	fi
+done
+
+log "$passed passed, $failed failed"
+[ $failed = 0 ]

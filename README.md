@@ -1,1 +1,34 @@
 # bind
+
+### K8s Deployment
+Do not apply yaml files directly, run `k8s/apply.sh`.
+
+The config lives in `rc/secrets/bind/` (`named.conf*` and `zones/*`). The `rc-refresh` cronjob turns every file
+into its own secret in the `dpsrv` namespace, e.g. `bind/zones/maxf.net` becomes secret `bind-zones-maxf-net`
+with key `maxf.net`. `k8s/apply.sh` finds all `bind-*` secrets and mounts them as a single `/etc/bind` volume,
+with `bind-zones-*` going under `zones/`.
+
+- Editing a zone or `named.conf*`: commit it (`update-serial.sh` bumps the serial). Once rc-refresh updates the
+  secret, [Reloader](https://github.com/stakater/Reloader) rolls the pods, one node at a time.
+  The in-container watcher is off in k8s (`BIND_RELOAD_ON_CHANGE=false`).
+- Adding a zone: add the file and the `named.conf.zones` entry, wait for rc-refresh, then re-run `k8s/apply.sh`
+  so the new secret is mounted.
+
+`bind` runs as a DaemonSet on the nodes selected in `k8s/02-ds.yaml` and binds `hostPort` 53 udp/tcp, so each
+node answers DNS on its own IP (ns1/ns2/ns3). The `bind` service is for in-cluster clients.
+
+### Docker
+`cd docker && docker compose up -d` mounts `rc/secrets/bind/` as `/etc/bind`. `reload-on-change.sh` checks it every
+`BIND_RELOAD_INTERVAL` seconds (default 60) and sends named a HUP when anything changes and `named-checkconf`
+passes.
+
+### Git hooks
+Run `git config core.hooksPath .githooks` once per clone. After that, creating a git tag builds the docker image with that tag.
+
+### Building
+`docker/build.sh` builds and pushes the image tag set in `k8s/02-ds.yaml`, clears it from the nodes' image
+cache and restarts the DaemonSet. Bump the tag first.
+
+### Tests
+`test/integration.sh` runs the image against a config dir laid out like a k8s secret volume and resolves a
+record from it, checks reloads with a plain docker bind mount, and renders `k8s/apply.sh` against a fake kubectl to check the generated mounts.

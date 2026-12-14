@@ -1,0 +1,21 @@
+# In-cluster access. External clients reach each node's public IP directly through the
+# DaemonSet's hostPort, which is what ns1/ns2/ns3 point at.
+apiVersion: v1
+kind: Service
+metadata:
+  namespace: dpsrv
+  name: bind
+  labels:
+    app: bind
+spec:
+  selector:
+    app: bind
+  ports:
+    - name: dns-udp
+      port: 53
+      targetPort: 53
+      protocol: UDP
+    - name: dns-tcp
+      port: 53
+      targetPort: 53
+      protocol: TCP

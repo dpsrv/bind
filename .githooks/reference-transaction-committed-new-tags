@@ -4,4 +4,4 @@ tag=$1
 old=$2
 new=$3
 
-tag=$tag docker compose build
+tag=$tag docker compose -f docker/docker-compose.yml build

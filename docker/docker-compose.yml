@@ -1,7 +1,7 @@
 services:
   dpsrv-bind:
     container_name: dpsrv-bind-${tag:-latest}
-    image: dpsrv/bind:${tag:-latest}
+    image: maxfortun/private:${tag:-latest}
     build: .
     hostname: $HOSTNAME.dpsrv.me
     ports:
