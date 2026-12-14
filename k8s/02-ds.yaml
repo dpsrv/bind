@@ -69,5 +69,4 @@ spec:
         - name: bind-conf
           projected:
             defaultMode: 0444
-            sources:
-${BIND_CONF_SOURCES}
+            sources: ${BIND_CONF_SOURCES}

@@ -130,6 +130,7 @@ function assert_eq() {
 ### Tests
 
 function test_render_manifests() {
+	yq . $SWD/../k8s/*.yaml >/dev/null # templates must parse as-is, build.sh reads them with yq
 	local bin=$WORK/bin
 	mkdir -p $bin
 	cat > $bin/kubectl <<-'EOF'
