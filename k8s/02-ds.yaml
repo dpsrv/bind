@@ -17,6 +17,8 @@ spec:
     metadata:
       labels:
         app: bind
+      annotations:
+        sidecar.istio.io/inject: "false" # DNS gets nothing from Envoy, and it would intercept TCP 53
     spec:
       nodeSelector:
         DPSRV_REGION: cnt-use1

@@ -157,6 +157,7 @@ function test_render_manifests() {
 	assert_eq "projected sources" "bind-named-conf:named.conf>named.conf bind-zones-maxf-net:maxf.net>zones/maxf.net" "$items"
 	assert_eq "service ports" "53/UDP 53/TCP" "$(yq -r 'select(.kind == "Service") | .spec.ports[] | (.port|tostring) + "/" + .protocol' $RENDERED | xargs)"
 	assert_eq "reloader annotation" true "$(yq -r 'select(.kind == "DaemonSet") | .metadata.annotations["reloader.stakater.com/auto"]' $RENDERED)"
+	assert_eq "no istio sidecar" false "$(yq -r 'select(.kind == "DaemonSet") | .spec.template.metadata.annotations["sidecar.istio.io/inject"]' $RENDERED)"
 	assert_eq "watcher off in k8s" false "$(yq -r 'select(.kind == "DaemonSet") | .spec.template.spec.containers[0].env[] | select(.name == "BIND_RELOAD_ON_CHANGE") | .value' $RENDERED)"
 }
 
