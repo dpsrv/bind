@@ -9,8 +9,9 @@ with key `maxf.net`. `k8s/apply.sh` finds all `bind-*` secrets and mounts them a
 with `bind-zones-*` going under `zones/`.
 
 - Editing a zone or `named.conf*`: commit it (`update-serial.sh` bumps the serial). Once rc-refresh updates the
-  secret, kubelet updates the mounted files and `reload-on-change.sh` sends named a HUP within
-  `BIND_RELOAD_INTERVAL` seconds (no pod restart). Several secrets changing one after another is fine.
+  secret, [Reloader](https://github.com/stakater/Reloader) rolls the pods. rc-refresh updates the secrets one
+  at a time, so a pod can start before the last one lands; `reload-on-change.sh` then sends named a HUP within
+  `BIND_RELOAD_INTERVAL` seconds once kubelet updates the mounted files.
 - Adding a zone: add the file and the `named.conf.zones` entry, wait for rc-refresh, then re-run `k8s/apply.sh`
   so the new secret is mounted. That changes the pod template, so the pods roll and start with every file.
 
