@@ -9,10 +9,10 @@ with key `maxf.net`. `k8s/apply.sh` finds all `bind-*` secrets and mounts them a
 with `bind-zones-*` going under `zones/`.
 
 - Editing a zone or `named.conf*`: commit it (`update-serial.sh` bumps the serial). Once rc-refresh updates the
-  secret, [Reloader](https://github.com/stakater/Reloader) rolls the pods, one node at a time.
-  The in-container watcher is off in k8s (`BIND_RELOAD_ON_CHANGE=false`).
+  secret, kubelet updates the mounted files and `reload-on-change.sh` sends named a HUP within
+  `BIND_RELOAD_INTERVAL` seconds (no pod restart). Several secrets changing one after another is fine.
 - Adding a zone: add the file and the `named.conf.zones` entry, wait for rc-refresh, then re-run `k8s/apply.sh`
-  so the new secret is mounted.
+  so the new secret is mounted. That changes the pod template, so the pods roll and start with every file.
 
 `bind` runs as a DaemonSet on the `DPSRV_REGION`s listed in `k8s/02-ds.yaml` (cnt-use1, hc-ash) on the host network (not hostPort, which would
 hijack the node's own resolver on 127.0.0.53), so each node answers DNS on its own IPs. The `bind` service is for in-cluster clients.

@@ -3,8 +3,6 @@ kind: DaemonSet
 metadata:
   namespace: dpsrv
   name: bind
-  annotations:
-    reloader.stakater.com/auto: "true" # rolls the pods when any mounted bind-* secret changes
 spec:
   selector:
     matchLabels:
@@ -53,7 +51,7 @@ spec:
               name: dns-tcp
           env:
             - name: BIND_RELOAD_ON_CHANGE
-              value: 'false' # Reloader restarts the pods on secret changes
+              value: 'true' # HUPs named when the mounted secrets change, no pod restart
           readinessProbe:
             tcpSocket:
               port: 53

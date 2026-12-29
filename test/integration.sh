@@ -19,7 +19,7 @@ CONF=$WORK/conf
 GEN=0
 INTERVAL=2
 
-ALL_TESTS="render_manifests serves_zone reloads_zone adds_zone ignores_invalid_config no_reload_in_k8s"
+ALL_TESTS="render_manifests serves_zone reloads_k8s_volume reloads_zone adds_zone ignores_invalid_config no_reload_when_disabled"
 TESTS=${*:-$ALL_TESTS}
 
 function log() {
@@ -55,8 +55,7 @@ function publish() {
 	mkdir -p $CONF
 	cp -R $WORK/src $CONF/$gen
 	chmod -R go+rX $CONF/$gen
-	ln -sfn $gen $CONF/..data_tmp
-	mv -f $CONF/..data_tmp $CONF/..data
+	ln -sfn $gen $CONF/..data # kubelet renames atomically; BSD mv would move into the old target
 	local f
 	for f in $(ls -A $WORK/src); do
 		[ -L $CONF/$f ] || ln -s ..data/$f $CONF/$f
@@ -156,14 +155,21 @@ function test_render_manifests() {
 		| .projected.sources[] | .secret.name + ":" + (.secret.items[] | .key + ">" + .path)' $RENDERED | xargs)
 	assert_eq "projected sources" "bind-named-conf:named.conf>named.conf bind-zones-maxf-net:maxf.net>zones/maxf.net" "$items"
 	assert_eq "service ports" "53/UDP 53/TCP" "$(yq -r 'select(.kind == "Service") | .spec.ports[] | (.port|tostring) + "/" + .protocol' $RENDERED | xargs)"
-	assert_eq "reloader annotation" true "$(yq -r 'select(.kind == "DaemonSet") | .metadata.annotations["reloader.stakater.com/auto"]' $RENDERED)"
 	assert_eq "no istio sidecar" false "$(yq -r 'select(.kind == "DaemonSet") | .spec.template.metadata.annotations["sidecar.istio.io/inject"]' $RENDERED)"
-	assert_eq "watcher off in k8s" false "$(yq -r 'select(.kind == "DaemonSet") | .spec.template.spec.containers[0].env[] | select(.name == "BIND_RELOAD_ON_CHANGE") | .value' $RENDERED)"
+	assert_eq "watcher on in k8s" true "$(yq -r 'select(.kind == "DaemonSet") | .spec.template.spec.containers[0].env[] | select(.name == "BIND_RELOAD_ON_CHANGE") | .value' $RENDERED)"
 }
 
 function test_serves_zone() {
 	start $CONF
 	wait_for "www.one.test" 10.0.0.1 lookup www.one.test
+}
+
+# k8s: kubelet writes a new ..data generation and swaps the symlink
+function test_reloads_k8s_volume() {
+	zone one.test 2 10.0.0.2 > $WORK/src/zones/one.test
+	publish
+	wait_for "www.one.test after secret update" 10.0.0.2 lookup www.one.test
+	zone one.test 1 10.0.0.1 > $WORK/src/zones/one.test # the docker tests below start from serial 1
 }
 
 # docker-compose: plain bind mount of rc/secrets/bind, edited in place
@@ -190,8 +196,8 @@ function test_ignores_invalid_config() {
 	cp $WORK/named.conf.zones.good $WORK/src/named.conf.zones
 }
 
-# k8s: the DaemonSet turns the watcher off, Reloader rolls the pods instead
-function test_no_reload_in_k8s() {
+# BIND_RELOAD_ON_CHANGE=false turns the watcher off
+function test_no_reload_when_disabled() {
 	start $WORK/src -e BIND_RELOAD_ON_CHANGE=false
 	wait_for "www.one.test" 10.0.0.2 lookup www.one.test
 	assert_eq "no watcher" "" "$(docker exec $PREFIX pgrep -f reload-on-change)"

@@ -1,7 +1,8 @@
 #!/bin/ash
 #
-# Docker only: sends SIGHUP to named (pid 1) whenever anything under /etc/bind changes, so named
-# re-reads named.conf* and every zone file. In k8s Reloader rolls the pods instead.
+# Sends SIGHUP to named (pid 1) whenever anything under /etc/bind changes, so named
+# re-reads named.conf* and every zone file. Works with a plain bind mount (docker) and with k8s
+# secret volumes, where kubelet swaps a ..data symlink when a secret changes.
 
 CONF_DIR=${BIND_CONF_DIR:-/etc/bind}
 INTERVAL=${BIND_RELOAD_INTERVAL:-60}
