@@ -18,6 +18,14 @@ with `bind-zones-*` going under `zones/`.
 `bind` runs as a DaemonSet on the `DPSRV_REGION`s listed in `k8s/02-ds.yaml` (cnt-use1, hc-ash) on the host network (not hostPort, which would
 hijack the node's own resolver on 127.0.0.53), so each node answers DNS on its own IPs. The `bind` service is for in-cluster clients.
 
+### ACME challenge zone
+`acme.dpsrv.me` is a dynamic zone for Let's Encrypt DNS challenges (see `../certbot-dns`). Each certificate zone has
+`_acme-challenge.<zone> CNAME <zone>.acme.dpsrv.me.`, and `dpsrv.me` delegates `acme` to the node in
+`BIND_DYNAMIC_NODE` (`k8s/02-ds.yaml`). Only that node includes `named.conf.dynamic`: any other server hosting the zone
+would answer from its own copy, which never gets the updates. Its file lives in `/var/bind`, seeded from
+`zones/acme.dpsrv.me`, and updates must be signed with `acme.key`. Moving it to another node means changing
+`BIND_DYNAMIC_NODE` and the `acme NS` record together.
+
 ### Docker
 `cd docker && docker compose up -d` mounts `rc/secrets/bind/` as `/etc/bind`. `reload-on-change.sh` checks it every
 `BIND_RELOAD_INTERVAL` seconds (default 60) and sends named a HUP when anything changes and `named-checkconf`

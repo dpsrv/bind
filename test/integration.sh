@@ -19,7 +19,7 @@ CONF=$WORK/conf
 GEN=0
 INTERVAL=2
 
-ALL_TESTS="render_manifests serves_zone reloads_k8s_volume reloads_zone adds_zone ignores_invalid_config no_reload_when_disabled"
+ALL_TESTS="render_manifests serves_zone reloads_k8s_volume reloads_zone adds_zone ignores_invalid_config no_reload_when_disabled dynamic_zone no_dynamic_zone_elsewhere"
 TESTS=${*:-$ALL_TESTS}
 
 function log() {
@@ -81,12 +81,20 @@ function setup_fixtures() {
 	zone "one.test" { type master; file "/etc/bind/zones/one.test"; };
 	EOF
 	zone one.test 1 10.0.0.1 > $WORK/src/zones/one.test
+	# Dynamic zone, loaded only where NODE_NAME matches BIND_DYNAMIC_NODE
+	cat > $WORK/src/named.conf.dynamic <<-EOF
+	include "/etc/bind/acme.key";
+	zone "acme.test" { type master; file "/var/bind/acme.test"; update-policy { grant acme zonesub TXT; }; };
+	EOF
+	printf '$TTL 60\n@ IN SOA ns1.acme.test. admin.acme.test. ( 1 60 60 60 60 )\n@ NS ns1.acme.test.\nns1 A 127.0.0.1\n' > $WORK/src/zones/acme.test
 	publish
 }
 
 function build_image() {
 	log "Building image"
 	docker build -q -t $PREFIX $SWD/../docker >/dev/null
+	docker run --rm --entrypoint tsig-keygen $PREFIX acme > $WORK/src/acme.key
+	publish
 }
 
 # start <conf dir> [docker run args ...]
@@ -205,6 +213,37 @@ function test_no_reload_when_disabled() {
 	zone one.test 3 10.0.0.3 > $WORK/src/zones/one.test
 	sleep $(( INTERVAL * 3 ))
 	assert_eq "not reloaded" 10.0.0.2 "$(lookup www.one.test)"
+}
+
+# txt <name>
+function txt() {
+	docker exec $PREFIX dig +short @127.0.0.1 $1 TXT 2>/dev/null
+}
+
+function test_dynamic_zone() {
+	start $CONF -e NODE_NAME=node-1 -e BIND_DYNAMIC_NODE=node-1
+	wait_for "acme.test loaded" 127.0.0.1 lookup ns1.acme.test
+	docker exec -i $PREFIX nsupdate -k /etc/bind/acme.key <<-EOF
+	server 127.0.0.1
+	update add one.test.acme.test 60 TXT "challenge-1"
+	send
+	EOF
+	wait_for "TXT added" '"challenge-1"' txt one.test.acme.test
+	docker exec -i $PREFIX nsupdate -k /etc/bind/acme.key <<-EOF
+	server 127.0.0.1
+	update delete one.test.acme.test TXT "challenge-1"
+	send
+	EOF
+	wait_for "TXT removed" "" txt one.test.acme.test
+	assert_eq "unsigned update refused" REFUSED "$(printf 'server 127.0.0.1\nupdate add x.acme.test 60 TXT "x"\nsend\n' \
+		| docker exec -i $PREFIX nsupdate 2>&1 | grep -oE 'REFUSED|NOERROR' | head -1)"
+}
+
+# Any other server must not load it, or it would answer from its own, never updated, copy
+function test_no_dynamic_zone_elsewhere() {
+	start $CONF -e NODE_NAME=node-2 -e BIND_DYNAMIC_NODE=node-1
+	wait_for "one.test served" 127.0.0.1 lookup ns1.one.test
+	assert_eq "acme.test not loaded" REFUSED "$(docker exec $PREFIX dig @127.0.0.1 acme.test SOA | grep -oE 'status: [A-Z]+' | cut -d' ' -f2)"
 }
 
 ### Main

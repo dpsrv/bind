@@ -54,6 +54,13 @@ spec:
           env:
             - name: BIND_RELOAD_ON_CHANGE
               value: 'true' # catches files rc-refresh updates after Reloader already restarted the pod
+            # Only this node loads named.conf.dynamic (acme.dpsrv.me), it must match "acme NS" in dpsrv.me
+            - name: BIND_DYNAMIC_NODE
+              value: cnt-use1-1
+            - name: NODE_NAME
+              valueFrom:
+                fieldRef:
+                  fieldPath: spec.nodeName
           readinessProbe:
             tcpSocket:
               port: 53

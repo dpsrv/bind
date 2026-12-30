@@ -17,7 +17,7 @@ while true; do
 	latest=$(checksum)
 	[ "$latest" != "$last" ] || continue
 	last=$latest
-	if named-checkconf $CONF_DIR/named.conf >/tmp/named-checkconf.log 2>&1; then
+	if named-checkconf ${BIND_CONF:-$CONF_DIR/named.conf} >/tmp/named-checkconf.log 2>&1; then
 		echo "$(date) config changed, reloading named"
 		kill -HUP 1
 	else
